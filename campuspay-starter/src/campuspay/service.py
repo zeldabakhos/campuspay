@@ -35,8 +35,27 @@ class PaymentService:
             4. If response.status_code != 200, raise NotificationFailedError(f"HTTP error: {response.status_code}").
             5. Returns True on success.
         """
-        # TODO [Student A - Cycle 3]: Implement send_payment_notification!
-        raise NotImplementedError("Student A: implement send_payment_notification in Cycle 3!")
+        api_key = os.getenv("CAMPUSPAY_API_KEY")
+        if not api_key:
+            raise MissingApiKeyError("CAMPUSPAY_API_KEY not configured")
+
+        try:
+            response = requests.post(
+                self.notification_url,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "student_id": student_id,
+                    "amount_cents": amount_cents,
+                    "message": message,
+                },
+                timeout=5.0,
+            )
+        except requests.exceptions.RequestException as err:
+            raise NotificationFailedError("Failed to reach notification gateway") from err
+
+        if response.status_code != 200:
+            raise NotificationFailedError(f"HTTP error: {response.status_code}")
+        return True
 
     def pay_with_discount(self, student_id: str, amount_cents: int, item_name: str) -> int:
         """Applies student discount, deducts balance, and triggers notification.
@@ -51,6 +70,23 @@ class PaymentService:
 
         Raises:
             InsufficientFundsError: If wallet balance is less than final charged price.
+            MissingApiKeyError: If the notification API key is missing (wallet is refunded).
+            NotificationFailedError: If the notification fails (wallet is refunded).
         """
-        # TODO [Student A - Cycle 3]: Implement pay_with_discount!
-        raise NotImplementedError("Student A: implement pay_with_discount in Cycle 3!")
+        wallet = self.repo.get_wallet(student_id)
+        price_cents = amount_cents - calculate_discount(amount_cents, wallet.profile)
+
+        if wallet.balance_cents < price_cents:
+            raise InsufficientFundsError(
+                f"'{student_id}' has {wallet.balance_cents} cents, cannot pay {price_cents}"
+            )
+
+        wallet.balance_cents -= price_cents
+        try:
+            self.send_payment_notification(student_id, price_cents, item_name)
+        except (MissingApiKeyError, NotificationFailedError):
+            # An exception must mean "not charged", otherwise a caller that
+            # retries after a network failure would pay twice.
+            wallet.balance_cents += price_cents
+            raise
+        return price_cents
