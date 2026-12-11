@@ -13,6 +13,7 @@ Workflow (TDD Ping-Pong):
 import pytest
 import requests
 from campuspay.exceptions import (
+    AccountNotFoundError,
     InsufficientFundsError,
     MissingApiKeyError,
     NotificationFailedError,
@@ -158,3 +159,67 @@ def test_pay_with_discount_insufficient_funds_raises(monkeypatch, funded_repo):
         service.pay_with_discount("bob.epita", 5000, "Computer monitor")
 
     assert funded_repo.get_wallet("bob.epita").balance_cents == 2000  # no deduction on failure
+
+
+# ==============================================================================
+# Task 4: Edge cases added during the coverage audit (Cycle 4)
+# ==============================================================================
+
+def raise_connection_error(*args, **kwargs):
+    raise requests.exceptions.ConnectionError("DNS failure: host unreachable")
+
+
+def return_http_500(*args, **kwargs):
+    return DummyResponse(status_code=500)
+
+
+@pytest.mark.parametrize(
+    "api_key, fake_post, expected_error",
+    [
+        pytest.param("test_key", raise_connection_error, NotificationFailedError, id="network-down"),
+        pytest.param("test_key", return_http_500, NotificationFailedError, id="http-500"),
+        pytest.param("", return_http_500, MissingApiKeyError, id="empty-api-key"),
+    ],
+)
+def test_pay_refunds_wallet_when_notification_fails(
+    monkeypatch, funded_repo, api_key, fake_post, expected_error
+):
+    """Verify that a failed notification never leaves the student charged."""
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", api_key)
+    monkeypatch.setattr(requests, "post", fake_post)
+    service = PaymentService(funded_repo)
+
+    with pytest.raises(expected_error):
+        service.pay_with_discount("alice.epita", 1000, "Algorithms Book")
+
+    assert funded_repo.get_wallet("alice.epita").balance_cents == 5000
+
+
+@pytest.mark.parametrize(
+    "student_id, price_cents, expected_charge",
+    [
+        pytest.param("bob.epita", 1000, 1000, id="standard-pays-full-price"),
+        pytest.param("bob.epita", 2000, 2000, id="standard-spends-exact-balance"),
+        pytest.param("alice.epita", 6250, 5000, id="boursier-affordable-only-after-discount"),
+    ],
+)
+def test_pay_charges_expected_amount(
+    monkeypatch, funded_repo, student_id, price_cents, expected_charge
+):
+    """Verify the charge per profile, including wallets emptied to exactly zero."""
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+    monkeypatch.setattr(requests, "post", lambda *a, **k: DummyResponse(status_code=200))
+    service = PaymentService(funded_repo)
+    balance_before = funded_repo.get_wallet(student_id).balance_cents
+
+    assert service.pay_with_discount(student_id, price_cents, "Item") == expected_charge
+    assert funded_repo.get_wallet(student_id).balance_cents == balance_before - expected_charge
+
+
+def test_pay_unknown_account_raises(monkeypatch, funded_repo):
+    """Verify that paying from an unregistered account raises AccountNotFoundError."""
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+    service = PaymentService(funded_repo)
+
+    with pytest.raises(AccountNotFoundError):
+        service.pay_with_discount("ghost.user", 1000, "Coffee")
