@@ -24,7 +24,6 @@ def test_wallet_creation_valid():
     wallet = Wallet(
         student_id="charlie.epita",
         balance_cents=1500,
-        profile="standard"
     )
 
     assert wallet.student_id == "charlie.epita"
@@ -55,6 +54,7 @@ def test_wallet_creation_invalid_profile_raises():
             
         (1000, "boursier", 200),
         (1555, "boursier", 311),
+        (1003, "boursier", 201),
         (1000, "standard", 0),
         (0, "boursier", 0),
         (0, "standard", 0),
